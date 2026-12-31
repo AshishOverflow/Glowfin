@@ -292,6 +292,8 @@ def _value_reason(verdict: ValueVerdict, shown: str) -> str:
         )
     if verdict.supported:
         return f"`{shown}` defaults to `{code}` in the code."
+    if code == "<missing>":
+        return f"The docs say `{shown}` defaults to `{claim.value}`; not in values.yaml."
     return f"The docs say `{shown}` defaults to `{claim.value}`; the code sets `{code}`."
 
 
@@ -409,7 +411,9 @@ async def check_statements(
                 code_excerpt=evidence.text,
                 reason=_value_reason(verdict, shown),
                 kind="value",
-                suggestion=None if verdict.supported else evidence.value,
+                suggestion=(
+                    None if verdict.supported or evidence.value == "<missing>" else evidence.value
+                ),
                 subject=verdict.claim.key,
                 confidence=verdict.confidence,  # type: ignore[arg-type]
                 evidence={
