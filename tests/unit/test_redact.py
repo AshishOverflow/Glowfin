@@ -175,6 +175,16 @@ def test_expressions_names_and_examples_are_left_alone(code: str, language: str 
     assert redact_lines([code], language) == ([code], 0)
 
 
+def test_perl_data_password_is_masked() -> None:
+    lines = ["__DATA__", "password = " + "8fKq2LmZx9" + "1TbVw7RpYc"]
+    assert redact_lines(lines, "perl") == (["__DATA__", f"password = {MASK}"], 1)
+
+
+def test_perl_constant_is_not_a_secret() -> None:
+    code = "my $api_key = OAUTH2_KEY_V3X9_DEFAULT;"
+    assert redact_lines([code], "perl") == ([code], 0)
+
+
 def test_code_that_mentions_a_key_header_is_left_alone() -> None:
     lines = [
         "def load_key(text):",

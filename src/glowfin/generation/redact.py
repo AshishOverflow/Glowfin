@@ -200,7 +200,7 @@ def redact_lines(lines: Iterable[str], language: str | None = None) -> tuple[lis
                 if not _is_key_line(out[back]):
                     break
                 out[back] = MASK
-        new, hits = _mask_line(line, bare=language not in _CODE)
+        new, hits = _mask_line(line, language=language)
         masked += hits
         out.append(new)
     return out, masked
@@ -210,7 +210,7 @@ def _is_key_line(line: str) -> bool:
     return bool(_KEY_MATERIAL.match(line) and _KEY_START.search(line))
 
 
-def _mask_line(line: str, *, bare: bool) -> tuple[str, int]:
+def _mask_line(line: str, *, language: str | None) -> tuple[str, int]:
     new, hits = _KNOWN_FORMATS.subn(MASK, line)
 
     def value(match: re.Match[str]) -> str:
@@ -222,6 +222,9 @@ def _mask_line(line: str, *, bare: bool) -> tuple[str, int]:
         return f"{match['head']}{quote}{MASK}{quote}"
 
     def bare_value(match: re.Match[str]) -> str:
+        # Perl can contain raw data after __DATA__, so exempt only constant names.
+        if language == "perl" and re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+", match["value"]):
+            return match.group(0)
         # `settings.OPENAI_API_KEY` is where the key comes from, not the key.
         dotted = re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", match["value"])
         return match.group(0) if dotted else value(match)
@@ -241,7 +244,7 @@ def _mask_line(line: str, *, bare: bool) -> tuple[str, int]:
     new = _ELIXIR_SECRET.sub(value, new)
     new = _SECRET_ELEMENT.sub(value, new)
     new = _AUTH_HEADER.sub(value, new)
-    if bare:
+    if language not in _CODE:
         new = _SECRET_BARE.sub(bare_value, new)
     return new, hits
 
