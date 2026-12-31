@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from tree_sitter import Language, Node, Parser
 
+from glowfin.utils.lines import split_lines
 from glowfin.utils.logger import get_logger
 
 if TYPE_CHECKING:
@@ -457,7 +458,7 @@ class TreeSitterParser:
     """Parses source files into :class:`ParsedFile` objects."""
 
     def parse_file(self, path: str, content: str, language: str) -> ParsedFile:
-        lines = content.splitlines()
+        lines = split_lines(content)
         grammar = grammar_for(language, path)
         ts_language = load_language(grammar)
         if ts_language is None:
