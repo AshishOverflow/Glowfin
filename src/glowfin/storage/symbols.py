@@ -566,6 +566,8 @@ class SymbolTable:
         if _language_family(ref.file) == "solidity":
             return self._solidity_resolve(ref)
         family = _language_family(ref.file)
+        if family == "elixir":
+            return self._elixir_resolve(ref)
         candidates = _same_language(self.by_name.get(ref.name, []), ref.file)
         if family == "dart" and len(candidates) > 1:
             candidates = prefer_dart_classes(candidates)
@@ -806,6 +808,70 @@ class SymbolTable:
         found = [d for d in self.by_name.get(name, ()) if not d.parent and d.file.endswith(".sol")]
         found = [d for d in found if d.file == file] or found
         return found[0] if len({d.file for d in found}) == 1 else None
+
+    def _elixir_enclosing_module(self, file: str, line: int) -> str:
+        modules = [
+            d
+            for d in self.by_file.get(file, ())
+            if d.kind in {"module", "interface", "impl"} and d.start <= line <= d.end
+        ]
+        if not modules:
+            return ""
+        return min(modules, key=lambda d: (d.end - d.start, -d.start)).qualified_name
+
+    def _elixir_qualified_module(
+        self, qualifier: str, file: str, line: int, imported: dict[str, tuple[str, str]]
+    ) -> str:
+        root, _, rest = qualifier.partition(".")
+        for name, (module, original) in imported.items():
+            if not original and name == root:
+                return f"{module}.{rest}" if rest else module
+        if root == "__MODULE__":
+            own = self._elixir_enclosing_module(file, line)
+            if not own:
+                return ""
+            return f"{own}.{rest}" if rest else own
+        return qualifier
+
+    def _elixir_pick(self, found: list[DefRow]) -> DefRow | None:
+        """One match, or the first when every match is in one module of one file.
+
+        Elixir can define a macro and a function with the same name in a module
+        (`defmacro from` and `def from`); a call cannot tell them apart, so the
+        first definition in that module owns it.
+        """
+        if len(found) == 1:
+            return found[0]
+        if found and len({(d.file, d.parent) for d in found}) == 1:
+            return min(found, key=lambda d: d.start)
+        return None
+
+    def _elixir_resolve(self, ref: RefRow) -> DefRow | None:
+        candidates = first_overloads(_same_language(self.by_name.get(ref.name, []), ref.file))
+        if not candidates:
+            return None
+        imported = self.imports.get(ref.file, {})
+        if ref.qualifier:
+            module = self._elixir_qualified_module(ref.qualifier, ref.file, ref.line, imported)
+            if not module:
+                return None
+            matched = [d for d in candidates if d.parent == module]
+            return self._elixir_pick(matched)
+        own = self._elixir_enclosing_module(ref.file, ref.line)
+        if own:
+            local = [d for d in candidates if d.parent == own]
+            if local:
+                same_file = [d for d in local if d.file == ref.file]
+                return self._elixir_pick(same_file or local)
+        top = [d for d in candidates if not d.parent and d.file == ref.file]
+        if top:
+            return self._elixir_pick(top)
+        modules: list[str] = []
+        for _name, (module, original) in imported.items():
+            if (original == "*" or (original and original == ref.name)) and module not in modules:
+                modules.append(module)
+        found = first_overloads([d for d in candidates if d.parent in modules])
+        return self._elixir_pick(found)
 
     def _zig_target(
         self, names: list[str], from_file: str, depth: int = 0
