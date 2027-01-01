@@ -220,6 +220,152 @@ def test_calls_never_resolve_into_another_language(tmp_path: Path) -> None:
     assert ("web/view.ts", "pkg/service.py") not in table.file_edges()
 
 
+def test_lua_calls_resolve_through_require(tmp_path: Path) -> None:
+    files = {
+        "app/util.lua": "local M = {}\nfunction M.helper()\n  return 1\nend\nreturn M\n",
+        "app/other.lua": "local M = {}\nfunction M.helper()\n  return 2\nend\nreturn M\n",
+        "lua/app/deep.lua": "local M = {}\nfunction M.helper()\n  return 3\nend\nreturn M\n",
+        "spec/upgrade_helpers.lua": (
+            "local M = {}\nfunction M.helper()\n  return 4\nend\nreturn M\n"
+        ),
+        "main.lua": (
+            'local util = require("app.util")\n'
+            'local other = require("app.other")\n'
+            'local helpers = require "spec/upgrade_helpers"\n'
+            "\n"
+            "function run()\n"
+            "  return util.helper() + other.helper() + helpers.helper()\n"
+            "end\n"
+        ),
+    }
+    parser, chunker = TreeSitterParser(), SemanticChunker(merge_tokens=0, min_tokens=1)
+    store = SymbolStore("repo", tmp_path)
+    facts = []
+    for path, source in files.items():
+        parsed = parser.parse_file(path, source, "lua")
+        facts.append(file_symbols(parsed, chunker.chunk_file(parsed)))
+    store.replace_files(facts)
+    table = store.load()
+
+    # `helper` is defined in four files; the require is what says which one a call means.
+    calls = {r.qualifier: r for r in table.refs if r.file == "main.lua" and r.name == "helper"}
+    assert table.resolve(calls["util"]).file == "app/util.lua"  # type: ignore[union-attr]
+    assert table.resolve(calls["other"]).file == "app/other.lua"  # type: ignore[union-attr]
+    # A module named by path (`require "spec/upgrade_helpers"`) resolves to its file too.
+    assert table.resolve(calls["helpers"]).file == "spec/upgrade_helpers.lua"  # type: ignore[union-attr]
+    # Neovim-style layout: the module also lives under `lua/`.
+    assert table.imported_files("app.deep", "", "main.lua") == {"lua/app/deep.lua"}
+    assert table.imported_files("socket", "", "main.lua") is None
+
+
+def test_lua_require_picks_the_definition_matching_the_object() -> None:
+    # One required file defines the name twice (`ltn12.sink.table` beside
+    # `ltn12.source.table`); the object called on picks between them.
+    table = SymbolTable(
+        [
+            _d("ltn12.lua", "table", "function", "ltn12.sink"),
+            _d("ltn12.lua", "table", "function", "ltn12.source"),
+        ],
+        [
+            _r("main.lua", "table", "ltn12.sink"),
+            _r("main.lua", "table", "ltn12.source"),
+        ],
+        [("main.lua", "ltn12", "ltn12", "")],
+    )
+    assert _resolved(table, table.refs[0]) == "ltn12.lua:ltn12.sink.table"
+    assert _resolved(table, table.refs[1]) == "ltn12.lua:ltn12.source.table"
+
+
+def test_lua_folder_module_includes_the_other_files_in_its_folder() -> None:
+    # `wibox.layout.fixed` is a folder module: `horizontal` lives in the
+    # sibling file, not in `init.lua`, and is found when `init.lua` has no match.
+    table = SymbolTable(
+        [
+            _d("wibox/layout/fixed/init.lua", "new", "function", "fixed"),
+            _d("wibox/layout/fixed/horizontal.lua", "horizontal", "function", "fixed"),
+            _d("wibox/layout/fixed/vertical.lua", "vertical", "function", "fixed"),
+            _d("elsewhere/horizontal.lua", "horizontal", "function", "fixed"),
+        ],
+        [_r("main.lua", "horizontal", "fixed")],
+        [("main.lua", "fixed", "wibox.layout.fixed", "")],
+    )
+    assert table.module_files("wibox.layout.fixed", "main.lua") == ["wibox/layout/fixed/init.lua"]
+    assert _resolved(table, table.refs[0]) == "wibox/layout/fixed/horizontal.lua:fixed.horizontal"
+
+
+def test_lua_call_below_a_folder_module_is_linked() -> None:
+    # `local wibox = require("wibox")`, then `wibox.layout.fixed.horizontal()`:
+    # the require links only `wibox/init.lua`; the call looks below its
+    # folder only because that file has no match.
+    table = SymbolTable(
+        [
+            _d("wibox/init.lua", "new", "function", "wibox"),
+            _d("wibox/layout/fixed/horizontal.lua", "horizontal", "function", "fixed"),
+            _d("elsewhere/horizontal.lua", "horizontal", "function", "fixed"),
+        ],
+        [_r("main.lua", "horizontal", "wibox.layout.fixed")],
+        [("main.lua", "wibox", "wibox", "")],
+    )
+    assert table.imported_files("wibox", "", "main.lua") == {"wibox/init.lua"}
+    assert _resolved(table, table.refs[0]) == "wibox/layout/fixed/horizontal.lua:fixed.horizontal"
+
+
+def test_lua_call_to_a_definition_in_the_calling_file_wins_over_the_required_one() -> None:
+    # `local M = require("base.widget")` and `function M.draw()` in this file:
+    # the one-letter object name still means the definition here.
+    table = SymbolTable(
+        [
+            _d("screen.lua", "draw", "function", "M"),
+            _d("base/widget.lua", "draw", "function", "M"),
+        ],
+        [_r("screen.lua", "draw", "M")],
+        [("screen.lua", "M", "base.widget", "")],
+    )
+    assert _resolved(table, table.refs[0]) == "screen.lua:M.draw"
+
+
+def test_lua_and_python_imports_of_one_module_do_not_share_a_cache_entry() -> None:
+    # With both `config.lua` and `config.py` in the repo, each language's
+    # import of `config` must find its own file.
+    table = SymbolTable(
+        [_d("config.lua", "run"), _d("config.py", "run")],
+        [],
+        [("main.lua", "config", "config", ""), ("main.py", "config", "config", "")],
+    )
+    assert table.module_files("config", "main.lua") == ["config.lua"]
+    assert table.module_files("config", "main.py") == ["config.py"]
+    assert table.imported_files("config", "", "main.lua") == {"config.lua"}
+    assert table.imported_files("config", "", "main.py") == {"config.py"}
+
+
+def test_lua_call_uses_the_definition_in_the_calling_file_first() -> None:
+    # `local socket = require("socket.core")` beside `function socket.connect_any()`
+    # in this file: a call here means the definition here.
+    table = SymbolTable(
+        [
+            _d("driver.lua", "connect_any", "function", "socket"),
+            _d("socket/core.lua", "connect_any", "function", "socket"),
+        ],
+        [_r("driver.lua", "connect_any", "socket")],
+        [("driver.lua", "socket", "socket.core", "")],
+    )
+    assert _resolved(table, table.refs[0]) == "driver.lua:socket.connect_any"
+
+
+def test_the_object_pick_for_imported_files_is_lua_only() -> None:
+    # In Go, `config.Validate(nil)` must not take the object-matching pick
+    # inside the imported package's files.
+    table = SymbolTable(
+        [
+            _d("config/config.go", "Validate", "method", "Config"),
+            _d("config/config.go", "Validate", "method", "Other"),
+        ],
+        [_r("main.go", "Validate", "config")],
+        [("main.go", "config", "example.com/app/config", "")],
+    )
+    assert _resolved(table, table.refs[0]) is None
+
+
 def test_objective_c_calls_only_resolve_to_objective_c_definitions() -> None:
     table = SymbolTable(
         [

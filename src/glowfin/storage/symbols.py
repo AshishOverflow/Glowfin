@@ -6,9 +6,10 @@ its in-memory form, used to:
 
 * find definitions by name (the exact-symbol retrieval channel);
 * resolve a call site to the definition it calls: in the same file first, then through the
-  file's imports (Python modules, relative JS/TS paths, Go packages, Java classes), then a name
-  defined exactly once in the repository. Ambiguous names (``get``, ``run``, ``parse``) are left
-  unresolved rather than linked to every function that happens to share the name, and so are
+  file's imports (Python modules, relative JS/TS paths, Go packages, Java classes, Lua
+  ``require`` paths), then a name defined exactly once in the repository. Ambiguous names
+  (``get``, ``run``, ``parse``) are left unresolved rather than linked to every function that
+  happens to share the name, and so are
   calls on literals and standard-type methods (``value.length()``, ``entry.getKey()``) unless the
   object is named after the class that defines them;
 * list a chunk's callees and callers (graph expansion at query time);
@@ -672,12 +673,38 @@ class SymbolTable:
                     return here[0]
         if ref.qualifier:
             if root in imported:
+                if family == "lua":
+                    # `function socket.connect_any()` in this file, beside its require:
+                    # a call here means the definition here.
+                    own_lua = [
+                        d for d in candidates if d.file == ref.file and d.parent == ref.qualifier
+                    ]
+                    if len(own_lua) == 1:
+                        return own_lua[0]
                 files = self.imported_files(*imported[root], ref.file)
                 if files is None:
                     return None  # `time.Duration`, `Arrays.asList`: another project's code
                 found = [d for d in candidates if d.file in files]
+                if not found and family == "lua":
+                    # `require("wibox")` links only `wibox/init.lua`; a call to a module
+                    # below that folder (`wibox.layout.fixed.horizontal()`) looks there
+                    # when the required files hold no such name.
+                    folders = {posixpath.dirname(f) + "/" for f in files if f.endswith("/init.lua")}
+                    if folders:
+                        found = [
+                            d
+                            for d in candidates
+                            if any(d.file.startswith(folder) for folder in folders)
+                        ]
                 if len(found) == 1:
                     return found[0]
+                if len(found) > 1 and family == "lua":
+                    # The imported file defines the name under more than one object
+                    # (`ltn12.sink.table` beside `ltn12.source.table`): the object
+                    # called on picks the one named after it.
+                    typed = [d for d in found if d.parent and _object_of_type(ref.qualifier, d)]
+                    if len(typed) == 1:
+                        return typed[0]
                 if family == "dart":
                     return None
             if root in _GLOBAL_OBJECTS.get(family or "", ()) and root not in self._type_names:
@@ -1004,7 +1031,9 @@ class SymbolTable:
         key = (
             module,
             original,
-            from_file if module.startswith(".") or family in {"dart", "zig"} or scala else "",
+            from_file
+            if module.startswith(".") or family in {"dart", "zig", "lua"} or scala
+            else "",
         )
         if key in self._imported_cache:
             return self._imported_cache[key]
@@ -1080,6 +1109,11 @@ class SymbolTable:
             if module.startswith("package:"):
                 return not self.module_files(module, from_file)
             return False
+        if family == "lua":
+            # Lua has no package registry: a require is this repository's only when its file
+            # is here, so a call through an outside require never falls back to a lone
+            # definition elsewhere.
+            return not self.module_files(module, from_file)
         if module.startswith(".") or family not in {"go", "python", "jvm", "js"}:
             return False
         if family == "go":
@@ -1130,7 +1164,7 @@ class SymbolTable:
         key = (
             module,
             from_file
-            if module.startswith(".") or _language_family(from_file) in {"dart", "zig"}
+            if module.startswith(".") or _language_family(from_file) in {"dart", "zig", "lua"}
             else "",
         )
         if key in self._module_cache:
@@ -1195,6 +1229,13 @@ class SymbolTable:
                 if len(dirs) == 1:
                     return list(self._dirs[dirs[0]])
             return []
+        if _language_family(from_file) == "lua":
+            dotted = module.replace(".", "/")
+            # A Lua module often lives under a `lua/` folder; the segment match finds it
+            # there too. A folder module (`wibox.layout.fixed`) resolves to its `init.lua`
+            # only; resolve() looks below its folder when that file holds no match.
+            lua_endings = (f"{dotted}.lua", f"{dotted}/init.lua")
+            return [f for f in self.files if f.endswith(lua_endings) and _segment_match(f, dotted)]
         dotted = module.replace(".", "/")
         endings = (
             f"{dotted}.py",
