@@ -1620,6 +1620,59 @@ def test_scala_imports(
 
 
 @pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("import com.acme.util.Helper", [("Helper", "com.acme.util", "Helper")]),
+        ("import com.acme.util.Helper as Tool", [("Tool", "com.acme.util", "Helper")]),
+        ("import com.acme.util.helper", [("helper", "com.acme.util", "helper")]),
+        ("import com.acme.util.*", []),
+    ],
+)
+def test_kotlin_imports(
+    parser: TreeSitterParser, line: str, expected: list[tuple[str, str, str]]
+) -> None:
+    parsed = parser.parse_file("a.kt", f"package app\n\n{line}\n", "kotlin")
+    assert [(i.name, i.module, i.original) for i in parsed.imports] == expected
+
+
+def test_kotlin_package_and_extension_signature(parser: TreeSitterParser) -> None:
+    source = (
+        "package com.acme.util\n\n"
+        "object Helper {\n"
+        "    @JvmStatic\n"
+        "    fun File.asBody(type: String? = null): Body {\n"
+        "        return make()\n"
+        "    }\n"
+        "}\n"
+    )
+    parsed = parser.parse_file("src/Helper.kt", source, "kotlin")
+    assert parsed.packages == ["com.acme.util"]
+    # The annotation isn't the signature: the `fun` line is.
+    assert _defs(parsed)["Helper.asBody"].signature == (  # type: ignore[attr-defined]
+        "fun File.asBody(type: String? = null): Body"
+    )
+    assert parser.parse_file("a.kt", "class X\n", "kotlin").packages == []
+
+
+@pytest.mark.parametrize(
+    ("declaration", "expected"),
+    [
+        ("@JvmStatic\n    private suspend fun a() {}", "private suspend fun a()"),
+        ('@Deprecated("x") override fun b(): Int {', "override fun b(): Int"),
+        ("internal inline fun <T> c() {}", "internal inline fun <T> c()"),
+        ('@Suppress("u")\n    @JvmName("d")\n    fun d() {}', "fun d()"),
+    ],
+)
+def test_kotlin_signatures_skip_annotations_but_keep_modifiers(
+    parser: TreeSitterParser, declaration: str, expected: str
+) -> None:
+    closing = "\n        return 1\n    }" if declaration.endswith("{") else ""
+    source = f"class R {{\n    {declaration}{closing}\n}}\n"
+    (method,) = parser.parse_file("R.kt", source, "kotlin").definitions[0].children
+    assert method.signature == expected
+
+
+@pytest.mark.parametrize(
     ("source", "expected"),
     [
         ("package a.b\nclass X\n", ["a.b"]),
