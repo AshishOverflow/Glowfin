@@ -158,12 +158,16 @@ else:
 
 
 @contextmanager
-def _repo_lock(data_dir: Path, repo_id: str, name: str) -> Iterator[None]:
+def repo_lock(data_dir: Path, repo_id: str, name: str) -> Iterator[None]:
     """One indexing run per repository at a time, across processes (server, CLI, MCP)."""
     path = data_dir / "locks" / f"{repo_id}.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as handle:
-        if not _try_lock(handle):
+        locked = _try_lock(handle)
+        if not locked:
+            time.sleep(0.05)  # `is_indexing` holds the lock for a moment when it looks
+            locked = _try_lock(handle)
+        if not locked:
             raise IndexBusyError(
                 f"{name} is already being indexed (by glowfin serve or another glowfin index). "
                 "Wait for that run to finish."
@@ -247,7 +251,7 @@ class IndexingPipeline:
                 raise IndexStoppedError(f"Indexing {name} was stopped")
             report(event)
 
-        with _repo_lock(self.data_dir, repo_id, name):
+        with repo_lock(self.data_dir, repo_id, name):
             self.metadata.upsert_repo(repo_id, name, str(root), status="indexing")
             run = _RunState()
             try:
@@ -268,6 +272,21 @@ class IndexingPipeline:
                         repo_id, "error", error="Indexing was interrupted. Index it again."
                     )
                 raise
+
+    def is_indexing(self, repo_id: str) -> bool:
+        """Whether a run holds the repository's lock, in this process or another. A crash
+        releases the lock, but leaves the repository's status as it was."""
+        path = self.data_dir / "locks" / f"{repo_id}.lock"
+        try:
+            if not path.exists():
+                return False
+            with path.open("a+b") as handle:
+                if not _try_lock(handle):
+                    return True
+                _unlock(handle)
+        except OSError:  # for example a lock file left by a run as root
+            return False
+        return False
 
     def parse(self, walked: WalkedFile) -> ParsedFile:
         if walked.language in TEXT_LANGUAGES:
