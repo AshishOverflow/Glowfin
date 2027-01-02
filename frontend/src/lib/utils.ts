@@ -132,14 +132,22 @@ export function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
-/** Copy text to the clipboard; resolves false when the browser refuses. */
-export async function copyText(text: string): Promise<boolean> {
+/**
+ * Copy text to the clipboard; resolves false when the browser refuses. `focused` is what had the
+ * focus when the user asked for the copy: pass it if the text had to be fetched first.
+ */
+export async function copyText(
+  text: string,
+  focused: Element | null = document.activeElement,
+): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
     // Browsers leave out navigator.clipboard on plain http, except on localhost.
-    return copyBySelection(text);
+    // Copying by selection moves the focus, so leave it alone if the user has gone elsewhere:
+    // taking it from a title being renamed would save it half typed.
+    return document.activeElement === focused && copyBySelection(text);
   }
 }
 
@@ -154,6 +162,7 @@ function copyBySelection(text: string): boolean {
   document.body.append(area);
   try {
     area.select();
+    area.setSelectionRange(0, text.length); // select() alone selects nothing on older iPhones
     return document.execCommand("copy");
   } catch {
     return false;

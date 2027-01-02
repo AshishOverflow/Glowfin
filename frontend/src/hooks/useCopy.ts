@@ -10,9 +10,10 @@ export function useCopy() {
 
   /** Copy text, or text that is still being fetched. */
   async function copy(text: string | Promise<string>) {
+    const focused = document.activeElement;
     let ok = false;
     try {
-      ok = await copyText(await text);
+      ok = await copyText(await text, focused);
     } catch {
       // The text couldn't be fetched, so nothing was copied.
     }

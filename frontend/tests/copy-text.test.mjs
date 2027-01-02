@@ -10,6 +10,7 @@ function fakeBrowser(t, { clipboard, execCommand }) {
   const area = {
     style: {},
     select: () => (seen.focused = "area"),
+    setSelectionRange: (start, end) => (seen.selected = [start, end]),
     remove: () => {
       seen.areas -= 1;
       seen.focused = "body";
@@ -56,7 +57,12 @@ test("a missing or refusing clipboard falls back to selecting the text", async (
   for (const clipboard of [undefined, refuses]) {
     const seen = fakeBrowser(t, { clipboard, execCommand: () => true });
     assert.equal(await copyText("graph TD"), true);
-    assert.deepEqual(seen, { copied: "graph TD", areas: 0, focused: "button" });
+    assert.deepEqual(seen, {
+      copied: "graph TD",
+      areas: 0,
+      focused: "button",
+      selected: [0, 8],
+    });
   }
 });
 
@@ -67,6 +73,22 @@ test("when both ways fail it says so, and still cleans up and returns the focus"
   for (const execCommand of [() => false, throws]) {
     const seen = fakeBrowser(t, { clipboard: undefined, execCommand });
     assert.equal(await copyText("graph TD"), false);
-    assert.deepEqual(seen, { copied: null, areas: 0, focused: "button" });
+    assert.deepEqual(seen, { copied: null, areas: 0, focused: "button", selected: [0, 8] });
   }
+});
+
+test("the fallback leaves the focus alone when the user has moved on", async (t) => {
+  const execCommand = () => assert.fail("must not take the focus");
+  const seen = fakeBrowser(t, { clipboard: undefined, execCommand });
+  const pressedEarlier = {}; // the copy button; something else has the focus by now
+  assert.equal(await copyText("graph TD", pressedEarlier), false);
+  assert.deepEqual(seen, { copied: null, areas: 0, focused: "button" });
+});
+
+test("the browser's clipboard still works when the user has moved on", async (t) => {
+  let written = null;
+  const clipboard = { writeText: async (text) => void (written = text) };
+  fakeBrowser(t, { clipboard, execCommand: () => assert.fail("not needed") });
+  assert.equal(await copyText("graph TD", {}), true);
+  assert.equal(written, "graph TD");
 });
