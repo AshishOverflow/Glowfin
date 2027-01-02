@@ -10,11 +10,12 @@ import { Check, Copy, Crosshair, Loader2, X } from "lucide-react";
 
 import { FocusPicker } from "../components/briefs/FocusPicker";
 import type { CodeSpan } from "../components/code/CodePanel";
+import { useCopy } from "../hooks/useCopy";
 import { useRepo } from "../hooks/useRepos";
 import { api } from "../lib/api";
 import type { MapNav } from "../lib/nav";
 import type { Diagram, DiagramNode, FocusChoice } from "../lib/types";
-import { cn, copyText } from "../lib/utils";
+import { cn } from "../lib/utils";
 import { useShell } from "../state/shell";
 
 // The layout library is only downloaded when a diagram is first shown.
@@ -121,7 +122,7 @@ function MapView({ repoId }: { repoId: string }) {
   );
   const [target, setTarget] = useState<FocusChoice | null>(nav?.calls ?? null);
   const [picking, setPicking] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, failed, copy } = useCopy();
 
   useEffect(() => {
     if (nav?.calls) {
@@ -240,15 +241,15 @@ function MapView({ repoId }: { repoId: string }) {
               )}
             </div>
           )}
+          {failed && (
+            <p role="alert" className="text-[13px] text-danger">
+              Couldn't copy to the clipboard.
+            </p>
+          )}
           {diagram.data && (
             <button
               type="button"
-              onClick={async () => {
-                if (await copyText(diagram.data.mermaid)) {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1600);
-                }
-              }}
+              onClick={() => void copy(diagram.data.mermaid)}
               className="btn-secondary min-h-[34px] rounded-lg px-3 text-[13px]"
               title="Copy as Mermaid, which GitHub renders in Markdown"
             >

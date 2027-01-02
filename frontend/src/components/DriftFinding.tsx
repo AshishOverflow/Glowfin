@@ -3,7 +3,6 @@
 // it: the code as it is now, or, for a name the code dropped, the commit that removed it and the
 // lines it was on just before.
 
-import { useState } from "react";
 import {
   Check,
   Copy,
@@ -21,6 +20,7 @@ import type {
   DriftLineEdit,
   DriftStatus,
 } from "../lib/types";
+import { useCopy } from "../hooks/useCopy";
 import { CONFIDENCE } from "../lib/drift";
 import { cn } from "../lib/utils";
 import { InlineMarkdown } from "./briefs/ClaimRow";
@@ -55,26 +55,28 @@ function statementText(text: string): string {
 }
 
 function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
+  const { copied, failed, copy } = useCopy();
   return (
-    <button
-      type="button"
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1500);
-        });
-      }}
-      aria-label={copied ? "Copied" : label}
-      title={copied ? "Copied" : label}
-      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-muted hover:text-text-primary"
-    >
-      {copied ? (
-        <Check size={13} className="text-success" />
-      ) : (
-        <Copy size={13} />
+    <span className="inline-flex items-center gap-1">
+      {failed && (
+        <span role="alert" className="text-xs text-danger">
+          Couldn't copy to the clipboard.
+        </span>
       )}
-    </button>
+      <button
+        type="button"
+        onClick={() => void copy(text)}
+        aria-label={copied ? "Copied" : label}
+        title={copied ? "Copied" : label}
+        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-muted hover:text-text-primary"
+      >
+        {copied ? (
+          <Check size={13} className="text-success" />
+        ) : (
+          <Copy size={13} />
+        )}
+      </button>
+    </span>
   );
 }
 

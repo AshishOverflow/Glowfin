@@ -138,6 +138,28 @@ export async function copyText(text: string): Promise<boolean> {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    // Browsers leave out navigator.clipboard on plain http, except on localhost.
+    return copyBySelection(text);
+  }
+}
+
+/** The older way to copy, which also works on plain http: select the text, then copy it. */
+function copyBySelection(text: string): boolean {
+  const focused = document.activeElement as HTMLElement | null;
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.readOnly = true; // no on-screen keyboard on phones
+  area.style.position = "fixed"; // no scrolling to it
+  area.style.opacity = "0";
+  document.body.append(area);
+  try {
+    area.select();
+    return document.execCommand("copy");
+  } catch {
     return false;
+  } finally {
+    area.remove();
+    // Selecting the text area took the focus from the button that was pressed.
+    focused?.focus({ preventScroll: true });
   }
 }

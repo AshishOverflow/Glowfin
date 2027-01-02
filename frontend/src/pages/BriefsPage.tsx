@@ -44,6 +44,7 @@ import {
   useDeleteConversation,
   useRenameConversation,
 } from "../hooks/useConversations";
+import { useCopy } from "../hooks/useCopy";
 import { useRepo } from "../hooks/useRepos";
 import { useLastError } from "../hooks/useLastError";
 import { useShortcuts } from "../hooks/useShortcuts";
@@ -66,14 +67,7 @@ import type {
   Repo,
   StoredMessage,
 } from "../lib/types";
-import {
-  cn,
-  copyText,
-  downloadText,
-  formatEta,
-  slugify,
-  timeAgo,
-} from "../lib/utils";
+import { cn, downloadText, formatEta, slugify, timeAgo } from "../lib/utils";
 import {
   useChatStreams,
   type ConversationFailure,
@@ -206,7 +200,7 @@ function BriefHeader({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [confirming, setConfirming] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, failed, copy } = useCopy();
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -269,19 +263,17 @@ function BriefHeader({
         )}
       </div>
       {conversationId && (
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {failed && (
+            <p role="alert" className="text-[13px] text-danger">
+              Couldn't copy to the clipboard.
+            </p>
+          )}
           <button
             type="button"
-            onClick={async () => {
-              const text = await api.exportConversation(
-                repo.id,
-                conversationId,
-              );
-              if (await copyText(text)) {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1600);
-              }
-            }}
+            onClick={() =>
+              void copy(api.exportConversation(repo.id, conversationId))
+            }
             className="btn-secondary min-h-[36px] rounded-lg px-3 text-[13px]"
             title="Copy the brief as Markdown, citations linked to the code"
           >
